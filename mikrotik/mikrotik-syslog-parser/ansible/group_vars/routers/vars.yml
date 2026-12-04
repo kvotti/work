@@ -1,0 +1,25 @@
+---
+# --- подключение ---------------------------------------------------------------
+ansible_connection: ansible.netcommon.network_cli
+ansible_network_os: community.routeros.routeros
+ansible_network_cli_ssh_type: libssh          # нужен пакет ansible-pylibssh; иначе paramiko
+ansible_command_timeout: 60
+ansible_user: "{{ vault_routeros_user }}"
+ansible_password: "{{ vault_routeros_password }}"
+
+# --- syslog --------------------------------------------------------------------
+syslog_host: 10.10.100.10                     # IP хоста с docker-compose (SYSLOG_BIND_IP)
+syslog_port: 514
+syslog_src_address: "{{ ansible_host }}"      # адрес роутера, с которого уходят логи
+syslog_facility: daemon
+syslog_action_name: remotesyslog
+
+# Топики, отправляемые на сервер. Каждый — отдельным правилом.
+#   account  — входы администраторов, VPN-сессии (PPTP/L2TP)
+#   system   — изменения конфигурации (firewall, пользователи)
+#   critical, error — ошибки
+syslog_topics:
+  - account
+  - critical
+  - error
+  - system

@@ -1,0 +1,6 @@
+---
+# Скопируйте в vault.yml, заполните и зашифруйте:
+#   ansible-vault encrypt group_vars/routers/vault.yml
+# Незашифрованный vault.yml не коммитить.
+vault_routeros_user: ansible
+vault_routeros_password: CHANGE_ME

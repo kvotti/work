@@ -1,0 +1,5 @@
+docker/.env
+docker/logs/
+ansible/group_vars/routers/vault.yml
+__pycache__/
+*.pyc
