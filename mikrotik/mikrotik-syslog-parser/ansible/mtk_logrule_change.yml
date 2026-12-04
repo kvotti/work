@@ -1,28 +1,86 @@
 ---
-- name: Configure MikroTik syslog
+# Настройка отправки логов MikroTik на syslog-сервер.
+#
+# Идемпотентно: действие и правила создаются/исправляются только если отличаются
+# от нужных; лишние правила с action=remotesyslog удаляются. Логирование при этом
+# не прерывается (нет этапа «удалить всё — создать заново»).
+#
+# Запуск:
+#   ansible-playbook -i inventory.ini mtk_logrule_change.yml --ask-vault-pass
+#   ansible-playbook -i inventory.ini mtk_logrule_change.yml --limit r0      # один роутер
+#
+# Переменные — в group_vars/routers/vars.yml.
+
+- name: Configure MikroTik remote syslog
   hosts: routers
-  gather_facts: no
-  strategy: free
-  ignore_unreachable: true
-  serial: 4
-
-  connection: network_cli
-
-  vars:
-    ansible_network_os: community.routeros.routeros
-    ansible_network_cli_ssh_type: libssh
-    ansible_command_timeout: 60
+  gather_facts: false
 
   tasks:
 
-    - name: Configure remote syslog
+    - name: Check variables
+      ansible.builtin.assert:
+        that:
+          - syslog_host is match('^\d{1,3}(\.\d{1,3}){3}$')
+          - syslog_src_address is match('^\d{1,3}(\.\d{1,3}){3}$')
+          - syslog_topics | length > 0
+        fail_msg: "Задайте syslog_host / syslog_src_address / syslog_topics в group_vars/routers/vars.yml"
+        quiet: true
+
+    - name: Configure logging action and rules
       community.routeros.command:
         commands:
-          - >
-            /system logging remove [find action=remotesyslog];
-            /system logging action remove [find name=remotesyslog];
-            /system logging action add name=remotesyslog target=remote remote= #YOUR_SYSLOG_HOST_IP remote-port=514 src-address={{ ansible_host }} bsd-syslog=yes syslog-facility=daemon;
-            /system logging add topics=account action=remotesyslog;
-            /system logging add topics=critical action=remotesyslog;
-            /system logging add topics=error action=remotesyslog;
-            /system logging add topics=system action=remotesyslog;
+          # Скрипт выполняется одной строкой внутри { }, чтобы :local-переменные
+          # жили до конца. Выводит RESULT:CHANGED или RESULT:OK.
+          - >-
+            {
+            :local changed false;
+            :local act [/system logging action find where name="{{ syslog_action_name }}"];
+            :if ([:len $act] = 0) do={
+            /system logging action add name="{{ syslog_action_name }}" target=remote remote="{{ syslog_host }}";
+            :set act [/system logging action find where name="{{ syslog_action_name }}"];
+            :set changed true;
+            };
+            :local cur ([:tostr [/system logging action get $act remote]] . "|" .
+            [:tostr [/system logging action get $act remote-port]] . "|" .
+            [:tostr [/system logging action get $act src-address]] . "|" .
+            [:tostr [/system logging action get $act bsd-syslog]] . "|" .
+            [:tostr [/system logging action get $act syslog-facility]]);
+            :if ($cur != "{{ syslog_host }}|{{ syslog_port }}|{{ syslog_src_address }}|true|{{ syslog_facility }}") do={
+            /system logging action set $act target=remote remote="{{ syslog_host }}" remote-port={{ syslog_port }}
+            src-address="{{ syslog_src_address }}" bsd-syslog=yes syslog-facility={{ syslog_facility }};
+            :set changed true;
+            };
+            :local want { {{ syslog_topics | map('to_json') | join(';') }} };
+            :foreach r in=[/system logging find where action="{{ syslog_action_name }}"] do={
+            :if ([:typeof [:find $want [:tostr [/system logging get $r topics]]]] = "nil") do={
+            /system logging remove $r;
+            :set changed true;
+            };
+            };
+            :foreach t in=$want do={
+            :local found false;
+            :foreach r in=[/system logging find where action="{{ syslog_action_name }}"] do={
+            :if ([:tostr [/system logging get $r topics]] = $t) do={ :set found true };
+            };
+            :if (!$found) do={
+            /system logging add action="{{ syslog_action_name }}" topics=$t;
+            :set changed true;
+            };
+            };
+            :if ($changed) do={ :put "RESULT:CHANGED" } else={ :put "RESULT:OK" };
+            }
+      register: syslog_result
+      changed_when: "'RESULT:CHANGED' in syslog_result.stdout[0]"
+      failed_when: "'RESULT:' not in syslog_result.stdout[0]"
+
+    - name: Show resulting configuration
+      community.routeros.command:
+        commands:
+          - /system logging action print detail where name="{{ syslog_action_name }}"
+          - /system logging print where action="{{ syslog_action_name }}"
+      register: syslog_config
+      changed_when: false
+
+    - name: Resulting configuration
+      ansible.builtin.debug:
+        msg: "{{ syslog_config.stdout_lines }}"
